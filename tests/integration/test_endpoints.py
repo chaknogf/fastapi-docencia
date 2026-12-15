@@ -16,7 +16,7 @@ class TestUserEndpoints:
 
     def test_health_endpoint(self, client):
         """Test: Health check funciona."""
-        response = client.get("/fad/health")
+        response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
         assert "status" in data

@@ -4,6 +4,7 @@ FastAPI Docencia - Punto de entrada principal
 
 from contextlib import asynccontextmanager
 import os
+from urllib.parse import urlparse
 from fastapi import FastAPI
 import uvicorn
 from sqlalchemy import text
@@ -23,7 +24,7 @@ from app.routes.reporte import router as reporte
 from app.routes.auth import router as auth
 from app.auth.login import router as auth_login
 from app.database.db import engine, SessionLocal
-from app.database.config import ENVIRONMENT
+from app.database.config import ENVIRONMENT, FRONTEND_URL
 from app.core.rate_limiting import setup_rate_limiting, limiter
 from app.core.logging_config import setup_logging, get_logger
 
@@ -118,15 +119,34 @@ app = FastAPI(
 # MIDDLEWARE
 # ===========================================
 
-# CORS: solo orígenes permitidos (configurable vía CORS_ORIGINS, separados por coma).
-CORS_ORIGINS = [
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "https://www.htecpan.com,https://htecpan.com,http://localhost:4200,https://www.htecpan.com/fad/",
-    ).split(",")
-    if origin.strip()
-]
+def _build_cors_origins(frontend_url: str, env_origins: str) -> list[str]:
+    """Construye la lista de orígenes CORS permitidos.
+
+    Incluye siempre el origen derivado de FRONTEND_URL (el dominio público del
+    proyecto) además de los orígenes extra configurados en CORS_ORIGINS.
+    Los orígenes nunca deben incluir ruta ni slash final.
+    """
+    origins: list[str] = []
+
+    for raw_origin in env_origins.split(","):
+        origin = raw_origin.strip().rstrip("/")
+        if origin and origin not in origins:
+            origins.append(origin)
+
+    parsed = urlparse(frontend_url.strip())
+    if parsed.scheme and parsed.netloc:
+        frontend_origin = f"{parsed.scheme}://{parsed.netloc}"
+        if frontend_origin not in origins:
+            origins.append(frontend_origin)
+
+    return origins
+
+
+# CORS: dominio del proyecto (FRONTEND_URL) + orígenes extra vía CORS_ORIGINS.
+CORS_ORIGINS = _build_cors_origins(
+    FRONTEND_URL,
+    os.getenv("CORS_ORIGINS", "http://localhost:4200"),
+)
 
 app.add_middleware(
     CORSMiddleware,

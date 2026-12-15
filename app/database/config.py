@@ -76,3 +76,7 @@ MAIL_SSL = os.getenv("MAIL_SSL", "false").lower() == "true"
 # ======================
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
 DEBUG = ENVIRONMENT == "development"
+
+# URL pública del frontend (dominio del proyecto) usada para CORS y
+# para construir los enlaces de correos (registro y recuperación de contraseña).
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://hgtecpan.duckdns.org").rstrip("/")

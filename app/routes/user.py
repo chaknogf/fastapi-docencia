@@ -1,6 +1,5 @@
 from datetime import timedelta
 import logging
-import os
 
 from jose import JWTError, jwt
 from sqlalchemy.exc import SQLAlchemyError
@@ -11,7 +10,7 @@ from sqlalchemy import desc
 from typing import List, Optional
 
 from app.database.db import get_db
-from app.database.config import SECRET_KEY, ALGORITHM
+from app.database.config import SECRET_KEY, ALGORITHM, FRONTEND_URL
 from app.database.security import (
     create_access_token,
     hash_password,
@@ -36,8 +35,6 @@ from app.core.rate_limiting import limiter, AUTH_RATE_LIMIT, WRITE_RATE_LIMIT, R
 from fastapi_mail import FastMail, MessageSchema, MessageType
 
 logger = logging.getLogger(__name__)
-
-FRONTEND_URL = os.getenv("FRONTEND_URL", "https://www.htecpan.com")
 
 router = APIRouter()
 
