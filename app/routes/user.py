@@ -1,7 +1,7 @@
 from datetime import timedelta
 import logging
 
-from jose import JWTError, jwt
+from jose import JWTError, ExpiredSignatureError, jwt
 from sqlalchemy.exc import SQLAlchemyError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -318,7 +318,12 @@ async def recuperar_contrasena(
     Solicita recuperación de contraseña. Envía correo con token.
     """
     try:
-        usuario = db.query(UserModel).filter(UserModel.email == data.email).first()
+        usuario = (
+            db.query(UserModel)
+            .filter(UserModel.email == data.email)
+            .order_by(UserModel.id)
+            .first()
+        )
         if not usuario:
             # No revelar si el email existe
             return {"message": "Si el correo existe, recibirás instrucciones para restablecer tu contraseña"}
@@ -328,7 +333,7 @@ async def recuperar_contrasena(
         db.commit()
 
         reset_token = create_access_token(
-            data={"sub": usuario.username, "ver": reset_token_version},
+            data={"sub": usuario.username, "uid": usuario.id, "ver": reset_token_version},
             expires_delta=timedelta(minutes=30),
             purpose="password_reset"
         )
@@ -385,10 +390,12 @@ async def restablecer_contrasena(
     Restablece la contraseña usando el token de recuperación.
     """
     if data.new_password != data.confirm_password:
+        logger.warning("Restablecer contraseña rechazado: las contraseñas no coinciden")
         raise HTTPException(status_code=400, detail="Las contraseñas no coinciden")
 
     # Validación de seguridad de contraseña
     if len(data.new_password) < 8:
+        logger.warning("Restablecer contraseña rechazado: contraseña menor a 8 caracteres")
         raise HTTPException(
             status_code=400,
             detail="La contraseña debe tener al menos 8 caracteres"
@@ -396,30 +403,62 @@ async def restablecer_contrasena(
 
     try:
         payload = jwt.decode(data.token, SECRET_KEY, algorithms=[ALGORITHM])
-
-        # Verificar que el token sea para restablecer contraseña
-        if payload.get("purpose") != "password_reset":
-            raise HTTPException(status_code=400, detail="Token inválido")
-
-        username = payload.get("sub")
-        if not username:
-            raise HTTPException(status_code=400, detail="Token inválido")
-
-    except JWTError:
+    except ExpiredSignatureError:
+        logger.warning("Restablecer contraseña rechazado: token expirado (>30 min)")
+        raise HTTPException(status_code=400, detail="El enlace ha expirado. Solicita uno nuevo")
+    except JWTError as e:
+        logger.warning(f"Restablecer contraseña rechazado: JWT inválido ({e})")
         raise HTTPException(status_code=400, detail="Token inválido o expirado")
 
+    if payload.get("purpose") != "password_reset":
+        logger.warning("Restablecer contraseña rechazado: purpose incorrecto")
+        raise HTTPException(status_code=400, detail="Token inválido")
+
+    username = payload.get("sub")
+    uid = payload.get("uid")
+    if not username:
+        logger.warning("Restablecer contraseña rechazado: token sin 'sub'")
+        raise HTTPException(status_code=400, detail="Token inválido")
+
     try:
-        usuario = db.query(UserModel).filter(UserModel.username == username).first()
+        if uid is not None:
+            usuario = db.query(UserModel).filter(UserModel.id == uid).first()
+        else:
+            usuario = (
+                db.query(UserModel)
+                .filter(UserModel.username == username)
+                .order_by(UserModel.id)
+                .first()
+            )
         if not usuario:
             raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
         # Token de un solo uso: el "ver" del token debe coincidir con la versión vigente
         if payload.get("ver") != usuario.reset_token_version:
-            raise HTTPException(status_code=400, detail="Token inválido o expirado")
+            logger.warning(
+                f"Restablecer contraseña rechazado: versión no coincide para usuario id={usuario.id} "
+                f"(token ver={payload.get('ver')}, BD ver={usuario.reset_token_version})"
+            )
+            raise HTTPException(
+                status_code=400,
+                detail="Este enlace ya fue utilizado o reemplazado por uno más reciente. Solicita uno nuevo"
+            )
 
-        usuario.password = pwd_context.hash(data.new_password)
-        # Invalida este token y cualquier otro enlace aún pendiente
-        usuario.reset_token_version = (usuario.reset_token_version or 0) + 1
+        new_hash = pwd_context.hash(data.new_password)
+        nueva_version = (usuario.reset_token_version or 0) + 1
+        usuario.password = new_hash
+        usuario.reset_token_version = nueva_version
+
+        # Si existieran registros duplicados con el mismo username, sincronizarlos
+        # para que el login no valide contra una fila con la contraseña anterior.
+        db.query(UserModel).filter(
+            UserModel.username == usuario.username,
+            UserModel.id != usuario.id
+        ).update(
+            {"password": new_hash, "reset_token_version": nueva_version},
+            synchronize_session=False
+        )
+
         db.commit()
 
         return {"message": "Contraseña restablecida exitosamente"}

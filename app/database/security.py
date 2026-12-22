@@ -127,6 +127,7 @@ def get_current_user(
     user = (
         db.query(UserModel)
         .filter(UserModel.username == username)
+        .order_by(UserModel.id)
         .first()
     )
     if not user:

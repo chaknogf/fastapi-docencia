@@ -25,7 +25,12 @@ def login(
     Cliente envía: username y password en form-data.
     Devuelve: access_token + token_type
     """
-    user = db.query(UserModel).filter(UserModel.username == form_data.username).first()
+    user = (
+        db.query(UserModel)
+        .filter(UserModel.username == form_data.username)
+        .order_by(UserModel.id)
+        .first()
+    )
 
     if not user or not verify_password(form_data.password, user.password):
         raise HTTPException(
