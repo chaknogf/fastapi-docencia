@@ -1,8 +1,10 @@
 from datetime import timedelta
 import logging
+import secrets
+import string
 
 from jose import JWTError, ExpiredSignatureError, jwt
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
@@ -37,6 +39,22 @@ from fastapi_mail import FastMail, MessageSchema, MessageType
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _generar_password_temporal(length: int = 12) -> str:
+    """Genera una contraseña temporal segura (mayúscula, número y símbolo, sin espacios)."""
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        pwd = "".join(secrets.choice(alphabet) for _ in range(length - 2))
+        pwd = pwd + "A" + secrets.choice("!@#$%")
+        chars = list(pwd)
+        secrets.SystemRandom().shuffle(chars)
+        candidate = "".join(chars)
+        if (
+            any(c.isupper() for c in candidate)
+            and any(c.isdigit() for c in candidate)
+        ):
+            return candidate
 
 
 # =========================
@@ -98,7 +116,15 @@ async def create_user_admin(
 ):
     """
     Crea un usuario (solo administradores).
+    Si no se envía contraseña, genera una temporal segura y la devuelve.
     """
+    user.username = (user.username or "").strip()
+    user.nombre = (user.nombre or "").strip()
+    user.email = (user.email or "").strip().lower()
+
+    if not user.username or not user.nombre:
+        raise HTTPException(status_code=400, detail="El nombre y el username son obligatorios")
+
     try:
         # Verificar si el username ya existe
         existing_user = db.query(UserModel).filter(
@@ -110,16 +136,23 @@ async def create_user_admin(
                 detail="El username o email ya está registrado"
             )
 
-        if user.password:
-            user.password = pwd_context.hash(user.password)
+        plain_password = user.password if user.password else _generar_password_temporal()
+        generated_password = None if user.password else plain_password
+        user.password = pwd_context.hash(plain_password)
 
         new_user = UserModel(**user.model_dump())
         db.add(new_user)
         db.commit()
         db.refresh(new_user)
 
-        return {"message": "Usuario creado exitosamente"}
+        return {
+            "message": "Usuario creado exitosamente",
+            "password_temporal": generated_password
+        }
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El username o email ya está registrado")
     except SQLAlchemyError as e:
         db.rollback()
         logger.error(f"Error al crear usuario: {e}")
@@ -160,6 +193,13 @@ async def update_user(
             )
 
         data = user.model_dump(exclude_unset=True)
+        for campo in ("username", "nombre", "email"):
+            if campo in data and isinstance(data[campo], str):
+                data[campo] = data[campo].strip()
+        if "email" in data and data["email"]:
+            data["email"] = data["email"].lower()
+        if "username" in data and not data["username"]:
+            raise HTTPException(status_code=400, detail="El username no puede estar vacío")
 
         # Campos que solo admin puede cambiar
         admin_only_fields = {"role", "estado", "servicio_id"}
@@ -176,6 +216,9 @@ async def update_user(
 
         return db_user
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El username o email ya está registrado")
     except SQLAlchemyError as e:
         db.rollback()
         logger.error(f"Error al actualizar usuario: {e}")
@@ -235,6 +278,13 @@ async def register_user(
     """
     Registra un usuario y envía correo de bienvenida.
     """
+    user.username = (user.username or "").strip()
+    user.nombre = (user.nombre or "").strip()
+    user.email = (user.email or "").strip().lower()
+
+    if not user.username or not user.nombre:
+        raise HTTPException(status_code=400, detail="El nombre y el username son obligatorios")
+
     try:
         # Verificar si el username o email ya existen
         existing = db.query(UserModel).filter(
@@ -293,6 +343,9 @@ async def register_user(
             }
         )
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="El username o email ya está registrado")
     except SQLAlchemyError as e:
         db.rollback()
         logger.error(f"Error en registro: {e}")
